@@ -1,0 +1,84 @@
+# =====================================================================
+# HW4 VGA 乒乓球 - 腳位約束檔 (hw4_vga_pingpong.xdc)
+# =====================================================================
+
+# 1. 系統時脈 100MHz (Y9)
+set_property PACKAGE_PIN Y9 [get_ports clk]
+set_property IOSTANDARD LVCMOS33 [get_ports clk]
+create_clock -period 10.000 -name sys_clk_pin [get_ports clk]
+
+# 2. 系統重置按鈕 BTNC (P16)
+set_property PACKAGE_PIN P16 [get_ports rst]
+set_property IOSTANDARD LVCMOS33 [get_ports rst]
+
+# 3. 左右方發球 / 擊球按鍵 (BTNL: N15, BTNR: R18)
+set_property PACKAGE_PIN N15 [get_ports btn_l]
+set_property IOSTANDARD LVCMOS33 [get_ports btn_l]
+set_property PACKAGE_PIN R18 [get_ports btn_r]
+set_property IOSTANDARD LVCMOS33 [get_ports btn_r]
+
+# 4. 球速開關 sw_speed[1:0] (SW1: G22, SW0: F22)
+set_property PACKAGE_PIN G22 [get_ports {sw_speed[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {sw_speed[1]}]
+set_property PACKAGE_PIN F22 [get_ports {sw_speed[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {sw_speed[0]}]
+
+# 5. 回擊時間開關 sw_hit[1:0] (SW3: F21, SW2: H22)
+set_property PACKAGE_PIN F21 [get_ports {sw_hit[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {sw_hit[1]}]
+set_property PACKAGE_PIN H22 [get_ports {sw_hit[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {sw_hit[0]}]
+
+# 6. 8 顆 LED 同步顯示球位 / 比分 (LED0 ~ LED7)
+set_property PACKAGE_PIN T22 [get_ports {led_ball[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[0]}]
+set_property PACKAGE_PIN T21 [get_ports {led_ball[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[1]}]
+set_property PACKAGE_PIN U22 [get_ports {led_ball[2]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[2]}]
+set_property PACKAGE_PIN U21 [get_ports {led_ball[3]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[3]}]
+set_property PACKAGE_PIN V22 [get_ports {led_ball[4]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[4]}]
+set_property PACKAGE_PIN W22 [get_ports {led_ball[5]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[5]}]
+set_property PACKAGE_PIN U19 [get_ports {led_ball[6]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[6]}]
+set_property PACKAGE_PIN U14 [get_ports {led_ball[7]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[7]}]
+
+# 7. VGA 水平與垂直同步訊號
+set_property PACKAGE_PIN V4 [get_ports hsync]
+set_property IOSTANDARD LVCMOS33 [get_ports hsync]
+set_property PACKAGE_PIN U6 [get_ports vsync]
+set_property IOSTANDARD LVCMOS33 [get_ports vsync]
+
+# 8. VGA 紅色 (4-bit)
+set_property PACKAGE_PIN V5   [get_ports {vga_r[3]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_r[3]}]
+set_property PACKAGE_PIN T4   [get_ports {vga_r[2]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_r[2]}]
+set_property PACKAGE_PIN AB7  [get_ports {vga_r[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_r[1]}]
+set_property PACKAGE_PIN AB4  [get_ports {vga_r[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_r[0]}]
+
+# 9. VGA 綠色 (4-bit)
+set_property PACKAGE_PIN AB5  [get_ports {vga_g[3]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_g[3]}]
+set_property PACKAGE_PIN AB1  [get_ports {vga_g[2]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_g[2]}]
+set_property PACKAGE_PIN AB2  [get_ports {vga_g[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_g[1]}]
+set_property PACKAGE_PIN AA7  [get_ports {vga_g[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_g[0]}]
+
+# 10. VGA 藍色 (4-bit)
+set_property PACKAGE_PIN AB11 [get_ports {vga_b[3]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_b[3]}]
+set_property PACKAGE_PIN U4   [get_ports {vga_b[2]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_b[2]}]
+set_property PACKAGE_PIN T6   [get_ports {vga_b[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_b[1]}]
+set_property PACKAGE_PIN R6   [get_ports {vga_b[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {vga_b[0]}]
