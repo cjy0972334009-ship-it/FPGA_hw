@@ -22,21 +22,17 @@
 
 ```
 stateDiagram-v2
-    [*] --> COUNT_UP : rest = '0' (非同步重置)
-    
-    COUNT_UP : 狀態一：COUNT_UP (上數 / 亮燈計時)
-    COUNT_UP : cnt1_reg 持續遞增 (+1)
-    COUNT_UP : cnt2_reg 凍結維持原值
-    
-    COUNT_DOWN : 狀態二：COUNT_DOWN (下數 / 滅燈計時)
-    COUNT_DOWN : cnt2_reg 持續遞減 (-1)
-    COUNT_DOWN : cnt1_reg 凍結維持原值
+    direction LR
+    [*] --> COUNT_UP : "rest = 0 (系統重置)"
 
-    COUNT_UP --> COUNT_UP : cnt1_reg < 9 (未達上限)
-    COUNT_UP --> COUNT_DOWN : cnt1_reg >= 9 (達上限，觸發狀態切換)
-    
-    COUNT_DOWN --> COUNT_DOWN : cnt2_reg > 17 (未達下限)
-    COUNT_DOWN --> COUNT_UP : cnt2_reg <= 17 (達下限，觸發狀態切換)
+    state "COUNT_UP (計數器 1 運作)" as COUNT_UP
+    state "COUNT_DOWN (計數器 2 運作)" as COUNT_DOWN
+
+    COUNT_UP --> COUNT_UP : "cnt1_reg 未滿 9 (繼續上數)"
+    COUNT_UP --> COUNT_DOWN : "cnt1_reg 達 9 (歸零並交接)"
+
+    COUNT_DOWN --> COUNT_DOWN : "cnt2_reg 大於 17 (繼續下數)"
+    COUNT_DOWN --> COUNT_UP : "cnt2_reg 達 17 (重載 253 並交接)"
 
 ```
 
