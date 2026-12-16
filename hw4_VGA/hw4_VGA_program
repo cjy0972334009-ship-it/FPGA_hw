@@ -1,0 +1,597 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.STD_LOGIC_UNSIGNED.ALL;
+use IEEE.NUMERIC_STD.ALL;
+
+entity hw4_vga_pingpong is
+    Port (
+        clk      : in  STD_LOGIC;                      -- 100MHz 系統時脈 (Y9)
+        rst      : in  STD_LOGIC;                      -- 高電位重置 BTNC (P16)
+        btn_l    : in  STD_LOGIC;                      -- 左方發球 / 擊球按鍵 BTNL (N15)
+        btn_r    : in  STD_LOGIC;                      -- 右方發球 / 擊球按鍵 BTNR (R18)
+        sw_speed : in  STD_LOGIC_VECTOR(1 downto 0); -- SW1, SW0 控制球速
+        sw_hit   : in  STD_LOGIC_VECTOR(1 downto 0); -- SW3, SW2 控制回擊時間
+        led_ball : out STD_LOGIC_VECTOR(7 downto 0);   -- 8 顆 LED 同步顯示球位 / 比分
+        hsync    : out STD_LOGIC;                      -- VGA 水平同步
+        vsync    : out STD_LOGIC;                      -- VGA 垂直同步
+        vga_r    : out STD_LOGIC_VECTOR(3 downto 0);   -- VGA 紅色 (4-bit)
+        vga_g    : out STD_LOGIC_VECTOR(3 downto 0);   -- VGA 綠色 (4-bit)
+        vga_b    : out STD_LOGIC_VECTOR(3 downto 0)    -- VGA 藍色 (4-bit)
+    );
+end hw4_vga_pingpong;
+
+architecture Behavioral of hw4_vga_pingpong is
+
+    --------------------------------------------------
+    -- 1. 遊戲狀態定義 (10 狀態完整版)
+    --------------------------------------------------
+    type state_type is (
+        S_IDLE,
+        S_MOVING_RIGHT,
+        S_MOVING_LEFT,
+        S_WAIT_RIGHT,
+        S_WAIT_LEFT,
+        S_SCORE_LEFT,
+        S_SCORE_RIGHT,
+        S_LEFT_WIN,
+        S_RIGHT_WIN,
+        S_GAME_OVER
+    );
+    signal current_state : state_type := S_IDLE;
+
+    --------------------------------------------------
+    -- 2. 球的位置與分數
+    --------------------------------------------------
+    signal ball_pos        : STD_LOGIC_VECTOR(7 downto 0) := "10000000";
+    signal score_l         : STD_LOGIC_VECTOR(3 downto 0) := "0000";
+    signal score_r         : STD_LOGIC_VECTOR(3 downto 0) := "0000";
+    signal score_pattern_l : STD_LOGIC_VECTOR(7 downto 0);
+    signal score_pattern_r : STD_LOGIC_VECTOR(7 downto 0);
+
+    --------------------------------------------------
+    -- 3. 動態球移動計時器 (由 sw_speed 控制)
+    --------------------------------------------------
+    signal tick_max_val : integer range 0 to 50000000 := 25000000;
+    signal tick_cnt     : integer range 0 to 50000000 := 0;
+    signal move_tick    : STD_LOGIC := '0';
+
+    --------------------------------------------------
+    -- 4. 動態擊球等待計時器 (由 sw_hit 控制)
+    --------------------------------------------------
+    signal hit_max_val  : integer range 0 to 150000000 := 100000000;
+    signal hit_cnt      : integer range 0 to 150000000 := 0;
+
+    --------------------------------------------------
+    -- 5. 得分顯示計時器（2秒，每 0.25 秒閃爍）
+    --------------------------------------------------
+    constant SCORE_TIME_MAX : integer := 200000000;
+    constant BLINK_MAX      : integer := 25000000;
+
+    signal score_time_cnt : integer range 0 to SCORE_TIME_MAX := 0;
+    signal blink_cnt      : integer range 0 to BLINK_MAX := 0;
+    signal blink_on       : STD_LOGIC := '1';
+    signal scored_flag    : STD_LOGIC := '0';
+
+    --------------------------------------------------
+    -- 6. VGA 640x480 @ 60Hz 時序與像素時脈致能 (25MHz)
+    --------------------------------------------------
+    signal clk_cnt  : STD_LOGIC_VECTOR(1 downto 0) := "00";
+    signal pclk_en  : STD_LOGIC := '0';
+
+    constant H_DISPLAY : integer := 640;
+    constant H_FRONT   : integer := 16;
+    constant H_SYNC    : integer := 96;
+    constant H_BACK    : integer := 48;
+    constant H_TOTAL   : integer := 800;
+
+    constant V_DISPLAY : integer := 480;
+    constant V_FRONT   : integer := 10;
+    constant V_SYNC    : integer := 2;
+    constant V_BACK    : integer := 33;
+    constant V_TOTAL   : integer := 525;
+
+    signal h_cnt    : integer range 0 to H_TOTAL - 1 := 0;
+    signal v_cnt    : integer range 0 to V_TOTAL - 1 := 0;
+    signal video_on : STD_LOGIC := '0';
+
+    -- 球在 VGA 螢幕上的中心座標與半徑
+    signal ball_cx  : integer range 0 to 639 := 110;
+    constant BALL_CY : integer := 250;
+    constant BALL_R2 : integer := 144; -- 半徑 12 px (12^2 = 144)
+
+    --------------------------------------------------
+    -- 5x7 點陣數字查表 (直接在 VGA 螢幕顯示 0~8 分數)
+    --------------------------------------------------
+    function digit_pixel(d : integer; row : integer; col : integer) return boolean is
+        type row_t is array (0 to 6) of std_logic_vector(4 downto 0);
+        variable pat : row_t;
+    begin
+        if row < 0 or row > 6 or col < 0 or col > 4 then
+            return false;
+        end if;
+
+        case d is
+            when 0 =>
+                pat := ("01110", "10001", "10011", "10101", "11001", "10001", "01110");
+            when 1 =>
+                pat := ("00100", "01100", "00100", "00100", "00100", "00100", "01110");
+            when 2 =>
+                pat := ("01110", "10001", "00001", "00110", "01000", "10000", "11111");
+            when 3 =>
+                pat := ("11110", "00001", "00001", "01110", "00001", "00001", "11110");
+            when 4 =>
+                pat := ("00010", "00110", "01010", "10010", "11111", "00010", "00010");
+            when 5 =>
+                pat := ("11111", "10000", "11110", "00001", "00001", "10001", "01110");
+            when 6 =>
+                pat := ("01110", "10000", "11110", "10001", "10001", "10001", "01110");
+            when 7 =>
+                pat := ("11111", "00001", "00010", "00100", "01000", "01000", "01000");
+            when 8 =>
+                pat := ("01110", "10001", "10001", "01110", "10001", "10001", "01110");
+            when others =>
+                pat := ("01110", "10001", "10001", "01111", "00001", "00001", "01110");
+        end case;
+
+        return (pat(row)(4 - col) = '1');
+    end function;
+
+begin
+
+    --------------------------------------------------
+    -- 1. 根據 SW 開關動態設定球速與回擊時間上限
+    --------------------------------------------------
+    p_sw_setting: process(sw_speed, sw_hit)
+    begin
+        case sw_speed is
+            when "00"   => tick_max_val <= 50000000; -- 0.50 秒 (慢)
+            when "01"   => tick_max_val <= 25000000; -- 0.25 秒 (中)
+            when "10"   => tick_max_val <= 15000000; -- 0.15 秒 (快)
+            when others => tick_max_val <= 8000000;  -- 0.08 秒 (極快)
+        end case;
+
+        case sw_hit is
+            when "00"   => hit_max_val <= 150000000; -- 1.50 秒 (寬鬆)
+            when "01"   => hit_max_val <= 100000000; -- 1.00 秒 (標準)
+            when "10"   => hit_max_val <= 50000000;  -- 0.50 秒 (困難)
+            when others => hit_max_val <= 25000000;  -- 0.25 秒 (極限)
+        end case;
+    end process;
+
+    --------------------------------------------------
+    -- 2. 球移動速度控制
+    --------------------------------------------------
+    p_timer: process(clk, rst)
+    begin
+        if rst = '1' then
+            tick_cnt  <= 0;
+            move_tick <= '0';
+        elsif rising_edge(clk) then
+            if current_state = S_MOVING_LEFT or current_state = S_MOVING_RIGHT then
+                if tick_cnt >= tick_max_val - 1 then
+                    tick_cnt  <= 0;
+                    move_tick <= '1';
+                else
+                    tick_cnt  <= tick_cnt + 1;
+                    move_tick <= '0';
+                end if;
+            else
+                tick_cnt  <= 0;
+                move_tick <= '0';
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------
+    -- 3. 擊球等待計時器
+    --------------------------------------------------
+    p_hit_timer: process(clk, rst)
+    begin
+        if rst = '1' then
+            hit_cnt <= 0;
+        elsif rising_edge(clk) then
+            if current_state = S_WAIT_RIGHT or current_state = S_WAIT_LEFT then
+                if hit_cnt < hit_max_val then
+                    hit_cnt <= hit_cnt + 1;
+                end if;
+            else
+                hit_cnt <= 0;
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------
+    -- 4. 得分顯示計時器與閃爍控制
+    --------------------------------------------------
+    p_score_timer: process(clk, rst)
+    begin
+        if rst = '1' then
+            score_time_cnt <= 0;
+            blink_cnt      <= 0;
+            blink_on       <= '1';
+        elsif rising_edge(clk) then
+            if current_state = S_SCORE_LEFT or current_state = S_SCORE_RIGHT then
+                if score_time_cnt < SCORE_TIME_MAX then
+                    score_time_cnt <= score_time_cnt + 1;
+                end if;
+
+                if blink_cnt >= BLINK_MAX - 1 then
+                    blink_cnt <= 0;
+                    blink_on  <= not blink_on;
+                else
+                    blink_cnt <= blink_cnt + 1;
+                end if;
+            else
+                score_time_cnt <= 0;
+                blink_cnt      <= 0;
+                blink_on       <= '1';
+            end if;
+        end if;
+    end process;
+
+  --------------------------------------------------
+    -- 5. 遊戲主狀態機 (FSM) - 含提早按判定
+    --------------------------------------------------
+    p_fsm: process(clk, rst)
+    begin
+        if rst = '1' then
+            current_state <= S_IDLE;
+        elsif rising_edge(clk) then
+            case current_state is
+                when S_IDLE =>
+                    if btn_l = '1' and btn_r = '0' then
+                        current_state <= S_MOVING_RIGHT;
+                    elsif btn_r = '1' and btn_l = '0' then
+                        current_state <= S_MOVING_LEFT;
+                    end if;
+
+                when S_MOVING_RIGHT =>
+                    if move_tick = '1' and ball_pos = "00000001" then
+                        current_state <= S_WAIT_RIGHT;
+                    elsif btn_r = '1' then
+                        -- 球還沒到最右邊就提前按右鍵 -> 提早按，左方得分
+                        current_state <= S_SCORE_LEFT;
+                    end if;
+
+                when S_WAIT_RIGHT =>
+                    if btn_r = '1' then
+                        current_state <= S_MOVING_LEFT;
+                    elsif hit_cnt >= hit_max_val - 1 then
+                        current_state <= S_SCORE_LEFT;
+                    end if;
+
+                when S_MOVING_LEFT =>
+                    if move_tick = '1' and ball_pos = "10000000" then
+                        current_state <= S_WAIT_LEFT;
+                    elsif btn_l = '1' then
+                        -- 球還沒到最左邊就提前按左鍵 -> 提早按，右方得分
+                        current_state <= S_SCORE_RIGHT;
+                    end if;
+
+                when S_WAIT_LEFT =>
+                    if btn_l = '1' then
+                        current_state <= S_MOVING_RIGHT;
+                    elsif hit_cnt >= hit_max_val - 1 then
+                        current_state <= S_SCORE_RIGHT;
+                    end if;
+
+                when S_SCORE_LEFT =>
+                    if score_time_cnt >= SCORE_TIME_MAX - 1 then
+                        if score_l >= "1000" then
+                            current_state <= S_GAME_OVER;
+                        else
+                            current_state <= S_LEFT_WIN;
+                        end if;
+                    end if;
+
+                when S_SCORE_RIGHT =>
+                    if score_time_cnt >= SCORE_TIME_MAX - 1 then
+                        if score_r >= "1000" then
+                            current_state <= S_GAME_OVER;
+                        else
+                            current_state <= S_RIGHT_WIN;
+                        end if;
+                    end if;
+
+                when S_LEFT_WIN =>
+                    if btn_l = '1' then
+                        current_state <= S_MOVING_RIGHT;
+                    end if;
+
+                when S_RIGHT_WIN =>
+                    if btn_r = '1' then
+                        current_state <= S_MOVING_LEFT;
+                    end if;
+
+                when S_GAME_OVER =>
+                    null;
+            end case;
+        end if;
+    end process;
+    --------------------------------------------------
+    -- 6. 球的 LED 移動控制 (Datapath)
+    --------------------------------------------------
+    p_ball_move: process(clk, rst)
+    begin
+        if rst = '1' then
+            ball_pos <= "10000000";
+        elsif rising_edge(clk) then
+            case current_state is
+                when S_IDLE =>
+                    if btn_r = '1' and btn_l = '0' then
+                        ball_pos <= "00000001";
+                    else
+                        ball_pos <= "10000000";
+                    end if;
+
+                when S_SCORE_LEFT | S_LEFT_WIN | S_WAIT_LEFT =>
+                    ball_pos <= "10000000";
+
+                when S_SCORE_RIGHT | S_RIGHT_WIN | S_WAIT_RIGHT =>
+                    ball_pos <= "00000001";
+
+                when S_MOVING_RIGHT =>
+                    if move_tick = '1' and ball_pos /= "00000001" then
+                        ball_pos <= '0' & ball_pos(7 downto 1);
+                    end if;
+
+                when S_MOVING_LEFT =>
+                    if move_tick = '1' and ball_pos /= "10000000" then
+                        ball_pos <= ball_pos(6 downto 0) & '0';
+                    end if;
+
+                when S_GAME_OVER =>
+                    null;
+            end case;
+        end if;
+    end process;
+
+    --------------------------------------------------
+    -- 7. 分數計算（防連加）
+    --------------------------------------------------
+    p_score: process(clk, rst)
+    begin
+        if rst = '1' then
+            score_l     <= "0000";
+            score_r     <= "0000";
+            scored_flag <= '0';
+        elsif rising_edge(clk) then
+            if current_state = S_SCORE_LEFT then
+                if scored_flag = '0' then
+                    if score_l < "1000" then
+                        score_l <= score_l + 1;
+                    end if;
+                    scored_flag <= '1';
+                end if;
+            elsif current_state = S_SCORE_RIGHT then
+                if scored_flag = '0' then
+                    if score_r < "1000" then
+                        score_r <= score_r + 1;
+                    end if;
+                    scored_flag <= '1';
+                end if;
+            else
+                scored_flag <= '0';
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------
+    -- 8. 左右分數轉換成 LED 圖案 & LED 輸出選擇
+    --------------------------------------------------
+    p_score_left: process(score_l)
+    begin
+        case score_l is
+            when "0000" => score_pattern_l <= "00000000";
+            when "0001" => score_pattern_l <= "10000000";
+            when "0010" => score_pattern_l <= "11000000";
+            when "0011" => score_pattern_l <= "11100000";
+            when "0100" => score_pattern_l <= "11110000";
+            when "0101" => score_pattern_l <= "11111000";
+            when "0110" => score_pattern_l <= "11111100";
+            when "0111" => score_pattern_l <= "11111110";
+            when "1000" => score_pattern_l <= "11111111";
+            when others => score_pattern_l <= "00000000";
+        end case;
+    end process;
+
+    p_score_right: process(score_r)
+    begin
+        case score_r is
+            when "0000" => score_pattern_r <= "00000000";
+            when "0001" => score_pattern_r <= "00000001";
+            when "0010" => score_pattern_r <= "00000011";
+            when "0011" => score_pattern_r <= "00000111";
+            when "0100" => score_pattern_r <= "00001111";
+            when "0101" => score_pattern_r <= "00011111";
+            when "0110" => score_pattern_r <= "00111111";
+            when "0111" => score_pattern_r <= "01111111";
+            when "1000" => score_pattern_r <= "11111111";
+            when others => score_pattern_r <= "00000000";
+        end case;
+    end process;
+
+    p_led_output: process(current_state, ball_pos, score_pattern_l, score_pattern_r, blink_on)
+    begin
+        case current_state is
+            when S_SCORE_LEFT =>
+                if blink_on = '1' then
+                    led_ball <= score_pattern_l;
+                else
+                    led_ball <= "00000000";
+                end if;
+            when S_SCORE_RIGHT =>
+                if blink_on = '1' then
+                    led_ball <= score_pattern_r;
+                else
+                    led_ball <= "00000000";
+                end if;
+            when S_GAME_OVER =>
+                led_ball <= "11111111";
+            when others =>
+                led_ball <= ball_pos;
+        end case;
+    end process;
+
+    --------------------------------------------------
+    -- 9. VGA 25MHz 像素時脈致能與水平/垂直掃描計數器
+    --------------------------------------------------
+    p_vga_sync: process(clk, rst)
+    begin
+        if rst = '1' then
+            clk_cnt <= "00";
+            pclk_en <= '0';
+            h_cnt   <= 0;
+            v_cnt   <= 0;
+        elsif rising_edge(clk) then
+            if clk_cnt = "11" then
+                clk_cnt <= "00";
+                pclk_en <= '1';
+            else
+                clk_cnt <= clk_cnt + 1;
+                pclk_en <= '0';
+            end if;
+
+            if pclk_en = '1' then
+                if h_cnt = H_TOTAL - 1 then
+                    h_cnt <= 0;
+                    if v_cnt = V_TOTAL - 1 then
+                        v_cnt <= 0;
+                    else
+                        v_cnt <= v_cnt + 1;
+                    end if;
+                else
+                    h_cnt <= h_cnt + 1;
+                end if;
+            end if;
+        end if;
+    end process;
+
+    hsync    <= '0' when (h_cnt >= (H_DISPLAY + H_FRONT) and h_cnt < (H_DISPLAY + H_FRONT + H_SYNC)) else '1';
+    vsync    <= '0' when (v_cnt >= (V_DISPLAY + V_FRONT) and v_cnt < (V_DISPLAY + V_FRONT + V_SYNC)) else '1';
+    video_on <= '1' when (h_cnt < H_DISPLAY and v_cnt < V_DISPLAY) else '0';
+
+    --------------------------------------------------
+    -- 10. 8 顆 LED 球位對應至 VGA 水平座標 X
+    --------------------------------------------------
+    process(ball_pos)
+    begin
+        case ball_pos is
+            when "10000000" => ball_cx <= 110; -- LED7 (最左球拍前)
+            when "01000000" => ball_cx <= 170; -- LED6
+            when "00100000" => ball_cx <= 230; -- LED5
+            when "00010000" => ball_cx <= 290; -- LED4
+            when "00001000" => ball_cx <= 350; -- LED3
+            when "00000100" => ball_cx <= 410; -- LED2
+            when "00000010" => ball_cx <= 470; -- LED1
+            when "00000001" => ball_cx <= 530; -- LED0 (最右球拍前)
+            when others     => ball_cx <= 320;
+        end case;
+    end process;
+
+    --------------------------------------------------
+    -- 11. VGA 畫面繪製 (球拍填滿Y軸 + 大數字比分 + 得分方塊 + 圓球)
+    --------------------------------------------------
+    p_vga_draw: process(h_cnt, v_cnt, video_on, current_state, ball_cx,
+                        score_l, score_r, blink_on)
+        variable dx, dy, dist2 : integer;
+        variable l_cnt, r_cnt  : integer;
+        variable is_ball       : boolean;
+        variable is_paddle_l   : boolean;
+        variable is_paddle_r   : boolean;
+        variable is_net        : boolean;
+        variable is_num_l      : boolean;
+        variable is_num_r      : boolean;
+        variable is_bar_l      : boolean;
+        variable is_bar_r      : boolean;
+    begin
+        vga_r <= "0000";
+        vga_g <= "0000";
+        vga_b <= "0000";
+
+        if video_on = '1' then
+            l_cnt := to_integer(unsigned(score_l));
+            r_cnt := to_integer(unsigned(score_r));
+
+            -- 左上角大數字比分 (X: 50~69, Y: 22~49, 5x7 放大 4 倍)
+            is_num_l := (h_cnt >= 50 and h_cnt < 70 and v_cnt >= 22 and v_cnt < 50) and
+                        digit_pixel(l_cnt, (v_cnt - 22) / 4, (h_cnt - 50) / 4);
+
+            -- 右上角大數字比分 (X: 570~589, Y: 22~49, 5x7 放大 4 倍)
+            is_num_r := (h_cnt >= 570 and h_cnt < 590 and v_cnt >= 22 and v_cnt < 50) and
+                        digit_pixel(r_cnt, (v_cnt - 22) / 4, (h_cnt - 570) / 4);
+
+            if current_state = S_GAME_OVER then
+                -- 8 分制終局畫面：仍保留雙方大數字比分 + 獲勝半場亮色
+                if is_num_l or is_num_r then
+                    vga_r <= "1111"; vga_g <= "1111"; vga_b <= "1111"; -- 白色大數字
+                elsif score_l >= "1000" and h_cnt < 320 then
+                    vga_r <= "1111"; vga_g <= "1100"; vga_b <= "0000"; -- 左方獲勝金黃半場
+                elsif score_r >= "1000" and h_cnt >= 320 then
+                    vga_r <= "0000"; vga_g <= "1111"; vga_b <= "1100"; -- 右方獲勝青綠半場
+                end if;
+            else
+                dx    := h_cnt - ball_cx;
+                dy    := v_cnt - BALL_CY;
+                dist2 := dx * dx + dy * dy;
+
+                -- 1. 圓球 (半徑 12 px)
+                is_ball := (dist2 <= BALL_R2);
+
+                -- 2. 左右球拍：填滿球桌上下邊界之間 (X: 50~66 / 574~590, Y: 80~419)
+                is_paddle_l := (h_cnt >= 50 and h_cnt <= 66 and v_cnt >= 80 and v_cnt <= 419);
+                is_paddle_r := (h_cnt >= 574 and h_cnt <= 590 and v_cnt >= 80 and v_cnt <= 419);
+
+                -- 3. 中央球網虛線 (X: 318~321, Y: 80~419)
+                is_net := (h_cnt >= 318 and h_cnt <= 321 and v_cnt >= 80 and v_cnt <= 419 and ((v_cnt / 16) mod 2 = 0));
+
+                -- 4. 數字旁得分進度方塊列 (讓大數字與進度格同時呈現)
+                is_bar_l := false;
+                for i in 0 to 7 loop
+                    if i < l_cnt then
+                        if (h_cnt >= 82 + i * 22) and (h_cnt < 98 + i * 22) and (v_cnt >= 28) and (v_cnt <= 44) then
+                            is_bar_l := true;
+                        end if;
+                    end if;
+                end loop;
+
+                is_bar_r := false;
+                for i in 0 to 7 loop
+                    if i < r_cnt then
+                        if (h_cnt >= 542 - i * 22) and (h_cnt < 558 - i * 22) and (v_cnt >= 28) and (v_cnt <= 44) then
+                            is_bar_r := true;
+                        end if;
+                    end if;
+                end loop;
+
+                -- 優先順序繪製：圓球 > 球拍 > 數字比分 & 進度條 > 球桌框與中線
+                if is_ball then
+                    vga_r <= "1111"; vga_g <= "1111"; vga_b <= "0000"; -- 黃色圓球
+                elsif is_paddle_l then
+                    if current_state = S_WAIT_LEFT then
+                        vga_r <= "1111"; vga_g <= "0100"; vga_b <= "0100"; -- 等待擊球提示亮紅
+                    else
+                        vga_r <= "0000"; vga_g <= "1111"; vga_b <= "1111"; -- 青色左拍
+                    end if;
+                elsif is_paddle_r then
+                    if current_state = S_WAIT_RIGHT then
+                        vga_r <= "1111"; vga_g <= "0100"; vga_b <= "0100"; -- 等待擊球提示亮紅
+                    else
+                        vga_r <= "1111"; vga_g <= "0000"; vga_b <= "1111"; -- 洋紅右拍
+                    end if;
+                elsif is_num_l or is_bar_l then
+                    if current_state /= S_SCORE_LEFT or blink_on = '1' then
+                        vga_r <= "0100"; vga_g <= "1111"; vga_b <= "0100"; -- 左方得分亮綠數字+方塊
+                    end if;
+                elsif is_num_r or is_bar_r then
+                    if current_state /= S_SCORE_RIGHT or blink_on = '1' then
+                        vga_r <= "0100"; vga_g <= "1000"; vga_b <= "1111"; -- 右方得分亮藍數字+方塊
+                    end if;
+                elsif is_net or (v_cnt >= 76 and v_cnt <= 79 and h_cnt >= 50 and h_cnt <= 590) or (v_cnt >= 420 and v_cnt <= 423 and h_cnt >= 50 and h_cnt <= 590) then
+                    vga_r <= "1000"; vga_g <= "1000"; vga_b <= "1000"; -- 灰色球桌框與中線
+                end if;
+            end if;
+        end if;
+    end process;
+
+end Behavioral;
