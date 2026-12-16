@@ -30,7 +30,7 @@ stateDiagram-v2
     direction TB
     [*] --> S_IDLE : rst = '1'
 
-    state "初始待機" as S_IDLE
+    state "初始待機 (S_IDLE)" as S_IDLE
 
     state "球往右飛（進攻右方）" as Right_Attack {
         S_MOVING_RIGHT --> S_WAIT_RIGHT : 球達 LED0
@@ -49,21 +49,22 @@ stateDiagram-v2
         S_SCORE_RIGHT --> S_RIGHT_WIN : 2秒後 (score_r < 8)
     }
 
+    %% 1. 初始發球（左右分流）
     S_IDLE --> S_MOVING_RIGHT : btn_l = '1'
     S_IDLE --> S_MOVING_LEFT : btn_r = '1'
 
-    %% 雙方來回對打反彈
+    %% 2. 雙方來回對打反彈（水平對稱）
     S_WAIT_RIGHT --> S_MOVING_LEFT : btn_r = '1' (成功回擊)
     S_WAIT_LEFT --> S_MOVING_RIGHT : btn_l = '1' (成功回擊)
 
-    %% 贏家重新發球
+    %% 3. 贏家重新發球
     S_LEFT_WIN --> S_MOVING_RIGHT : btn_l = '1'
     S_RIGHT_WIN --> S_MOVING_LEFT : btn_r = '1'
 
-    %% 達到 8 分進入終局
+    %% 4. 達到 8 分進入終局
     S_SCORE_LEFT --> S_GAME_OVER : 2秒後 (score_l = 8)
     S_SCORE_RIGHT --> S_GAME_OVER : 2秒後 (score_r = 8)
-    S_GAME_OVER --> S_IDLE : rst = '1'
+    S_GAME_OVER --> [*]
 ```
 
 ### 狀態定義總覽表
