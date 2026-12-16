@@ -28,33 +28,42 @@
 ```mermaid
 stateDiagram-v2
     direction TB
-    [*] --> S_IDLE : rst = '1' (系統重置)
+    [*] --> S_IDLE : rst = '1'
 
-    S_IDLE --> S_MOVING_RIGHT : btn_l = '1' (左方發球)
-    S_IDLE --> S_MOVING_LEFT : btn_r = '1' (右方發球)
+    state "初始待機" as S_IDLE
 
-    S_MOVING_RIGHT --> S_WAIT_RIGHT : 球抵達 LED0 ("00000001")
-    S_MOVING_RIGHT --> S_SCORE_LEFT : btn_r = '1' (右方提早按犯規)
+    state "球往右飛（進攻右方）" as Right_Attack {
+        S_MOVING_RIGHT --> S_WAIT_RIGHT : 球達 LED0
+        S_MOVING_RIGHT --> S_SCORE_LEFT : 提早按 btn_r
+        S_WAIT_RIGHT --> S_SCORE_LEFT : 逾時未擊球
+    }
 
-    S_WAIT_RIGHT --> S_MOVING_LEFT : btn_r = '1' (右方及時回擊)
-    S_WAIT_RIGHT --> S_SCORE_LEFT : hit_cnt 逾時 (右方漏接)
+    state "球往左飛（進攻左方）" as Left_Attack {
+        S_MOVING_LEFT --> S_WAIT_LEFT : 球達 LED7
+        S_MOVING_LEFT --> S_SCORE_RIGHT : 提早按 btn_l
+        S_WAIT_LEFT --> S_SCORE_RIGHT : 逾時未擊球
+    }
 
-    S_MOVING_LEFT --> S_WAIT_LEFT : 球抵達 LED7 ("10000000")
-    S_MOVING_LEFT --> S_SCORE_RIGHT : btn_l = '1' (左方提早按犯規)
+    state "得分結算與重新發球" as Score_Phase {
+        S_SCORE_LEFT --> S_LEFT_WIN : 2秒後 (score_l < 8)
+        S_SCORE_RIGHT --> S_RIGHT_WIN : 2秒後 (score_r < 8)
+    }
 
-    S_WAIT_LEFT --> S_MOVING_RIGHT : btn_l = '1' (左方及時回擊)
-    S_WAIT_LEFT --> S_SCORE_RIGHT : hit_cnt 逾時 (左方漏接)
+    S_IDLE --> S_MOVING_RIGHT : btn_l = '1'
+    S_IDLE --> S_MOVING_LEFT : btn_r = '1'
 
-    S_SCORE_LEFT --> S_GAME_OVER : 閃爍2秒結束 且 score_l = "1000" (8分)
-    S_SCORE_LEFT --> S_LEFT_WIN : 閃爍2秒結束 且 score_l < 8
+    %% 雙方來回對打反彈
+    S_WAIT_RIGHT --> S_MOVING_LEFT : btn_r = '1' (成功回擊)
+    S_WAIT_LEFT --> S_MOVING_RIGHT : btn_l = '1' (成功回擊)
 
-    S_SCORE_RIGHT --> S_GAME_OVER : 閃爍2秒結束 且 score_r = "1000" (8分)
-    S_SCORE_RIGHT --> S_RIGHT_WIN : 閃爍2秒結束 且 score_r < 8
+    %% 贏家重新發球
+    S_LEFT_WIN --> S_MOVING_RIGHT : btn_l = '1'
+    S_RIGHT_WIN --> S_MOVING_LEFT : btn_r = '1'
 
-    S_LEFT_WIN --> S_MOVING_RIGHT : btn_l = '1' (左方贏家發球)
-    S_RIGHT_WIN --> S_MOVING_LEFT : btn_r = '1' (右方贏家發球)
-
-    S_GAME_OVER --> S_IDLE : rst = '1' (重新開始新局)
+    %% 達到 8 分進入終局
+    S_SCORE_LEFT --> S_GAME_OVER : 2秒後 (score_l = 8)
+    S_SCORE_RIGHT --> S_GAME_OVER : 2秒後 (score_r = 8)
+    S_GAME_OVER --> S_IDLE : rst = '1'
 ```
 
 ### 狀態定義總覽表
