@@ -1,0 +1,382 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.STD_LOGIC_UNSIGNED.ALL;
+
+entity HW4 is
+    Port (
+        clk      : in  STD_LOGIC;
+        rst      : in  STD_LOGIC;
+        btn_l    : in  STD_LOGIC;
+        btn_r    : in  STD_LOGIC;
+        sw_speed : in  STD_LOGIC_VECTOR(1 downto 0); -- 新增：SW1, SW0 控制球速
+        sw_hit   : in  STD_LOGIC_VECTOR(1 downto 0); -- 新增：SW3, SW2 控制回擊時間
+        led_ball : out STD_LOGIC_VECTOR(7 downto 0)
+    );
+end HW4;
+
+architecture Behavioral of HW4 is
+
+    --------------------------------------------------
+    -- 1. 狀態定義
+    --------------------------------------------------
+    type state_type is (
+        S_IDLE,
+        S_MOVING_RIGHT,
+        S_MOVING_LEFT,
+        S_WAIT_RIGHT,
+        S_WAIT_LEFT,
+        S_SCORE_LEFT,
+        S_SCORE_RIGHT,
+        S_LEFT_WIN,
+        S_RIGHT_WIN,
+        S_GAME_OVER
+    );
+
+    signal current_state : state_type := S_IDLE;
+
+    --------------------------------------------------
+    -- 2. 球的位置與分數
+    --------------------------------------------------
+    signal ball_pos : STD_LOGIC_VECTOR(7 downto 0) := "10000000";
+    signal score_l  : STD_LOGIC_VECTOR(3 downto 0) := "0000";
+    signal score_r  : STD_LOGIC_VECTOR(3 downto 0) := "0000";
+
+    signal score_pattern_l : STD_LOGIC_VECTOR(7 downto 0);
+    signal score_pattern_r : STD_LOGIC_VECTOR(7 downto 0);
+
+    --------------------------------------------------
+    -- 3. 動態球移動計時器
+    --------------------------------------------------
+    signal tick_max_val : integer range 0 to 50000000 := 25000000;
+    signal tick_cnt     : integer range 0 to 50000000 := 0;
+    signal move_tick    : STD_LOGIC := '0';
+
+    --------------------------------------------------
+    -- 4. 動態擊球等待計時器
+    --------------------------------------------------
+    signal hit_max_val  : integer range 0 to 150000000 := 100000000;
+    signal hit_cnt      : integer range 0 to 150000000 := 0;
+
+    --------------------------------------------------
+    -- 5. 得分顯示計時器（2秒）
+    --------------------------------------------------
+    constant SCORE_TIME_MAX : integer := 200000000;
+    constant BLINK_MAX      : integer := 25000000;
+
+    signal score_time_cnt : integer range 0 to SCORE_TIME_MAX := 0;
+    signal blink_cnt      : integer range 0 to BLINK_MAX := 0;
+    signal blink_on       : STD_LOGIC := '1';
+
+    --------------------------------------------------
+    -- 6. 防止重複加分
+    --------------------------------------------------
+    signal scored_flag : STD_LOGIC := '0';
+
+begin
+
+    --------------------------------------------------
+    -- 新增：根據 SW 開關動態設定球速與回擊時間上限
+    --------------------------------------------------
+    p_sw_setting: process(sw_speed, sw_hit)
+    begin
+        -- 球速檔位選擇
+        case sw_speed is
+            when "00"   => tick_max_val <= 50000000; -- 0.50 秒 (慢)
+            when "01"   => tick_max_val <= 25000000; -- 0.25 秒 (中)
+            when "10"   => tick_max_val <= 15000000; -- 0.15 秒 (快)
+            when others => tick_max_val <= 8000000;  -- 0.08 秒 (極快)
+        end case;
+
+        -- 回擊等待時間檔位選擇
+        case sw_hit is
+            when "00"   => hit_max_val <= 150000000; -- 1.50 秒 (寬鬆)
+            when "01"   => hit_max_val <= 100000000; -- 1.00 秒 (標準)
+            when "10"   => hit_max_val <= 50000000;  -- 0.50 秒 (困難)
+            when others => hit_max_val <= 25000000;  -- 0.25 秒 (極限)
+        end case;
+    end process;
+
+    --------------------------------------------------
+    -- 1. 球移動速度控制
+    --------------------------------------------------
+    p_timer: process(clk, rst)
+    begin
+        if rst = '1' then
+            tick_cnt <= 0;
+            move_tick <= '0';
+        elsif rising_edge(clk) then
+            if current_state = S_MOVING_LEFT or current_state = S_MOVING_RIGHT then
+                if tick_cnt >= tick_max_val - 1 then
+                    tick_cnt <= 0;
+                    move_tick <= '1';
+                else
+                    tick_cnt <= tick_cnt + 1;
+                    move_tick <= '0';
+                end if;
+            else
+                tick_cnt <= 0;
+                move_tick <= '0';
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------
+    -- 2. 擊球等待計時器
+    --------------------------------------------------
+    p_hit_timer: process(clk, rst)
+    begin
+        if rst = '1' then
+            hit_cnt <= 0;
+        elsif rising_edge(clk) then
+            if current_state = S_WAIT_RIGHT or current_state = S_WAIT_LEFT then
+                if hit_cnt < hit_max_val then
+                    hit_cnt <= hit_cnt + 1;
+                end if;
+            else
+                hit_cnt <= 0;
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------
+    -- 3. 得分顯示計時器與閃爍控制
+    --------------------------------------------------
+    p_score_timer: process(clk, rst)
+    begin
+        if rst = '1' then
+            score_time_cnt <= 0;
+            blink_cnt <= 0;
+            blink_on <= '1';
+        elsif rising_edge(clk) then
+            if current_state = S_SCORE_LEFT or current_state = S_SCORE_RIGHT then
+                if score_time_cnt < SCORE_TIME_MAX then
+                    score_time_cnt <= score_time_cnt + 1;
+                end if;
+
+                if blink_cnt >= BLINK_MAX - 1 then
+                    blink_cnt <= 0;
+                    blink_on <= not blink_on;
+                else
+                    blink_cnt <= blink_cnt + 1;
+                end if;
+            else
+                score_time_cnt <= 0;
+                blink_cnt <= 0;
+                blink_on <= '1';
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------
+    -- 4. 狀態機：控制遊戲流程
+    --------------------------------------------------
+    p_fsm: process(clk, rst)
+    begin
+        if rst = '1' then
+            current_state <= S_IDLE;
+        elsif rising_edge(clk) then
+            case current_state is
+                when S_IDLE =>
+                    if btn_l = '1' then
+                        current_state <= S_MOVING_RIGHT;
+                    elsif btn_r = '1' then
+                        current_state <= S_MOVING_LEFT;
+                    end if;
+
+                when S_MOVING_RIGHT =>
+                    if ball_pos = "00000001" then
+                        current_state <= S_WAIT_RIGHT;
+                    elsif btn_r = '1' then
+                        current_state <= S_SCORE_LEFT;
+                    end if;
+
+                when S_WAIT_RIGHT =>
+                    if btn_r = '1' then
+                        current_state <= S_MOVING_LEFT;
+                    elsif hit_cnt >= hit_max_val - 1 then
+                        current_state <= S_SCORE_LEFT;
+                    end if;
+
+                when S_MOVING_LEFT =>
+                    if ball_pos = "10000000" then
+                        current_state <= S_WAIT_LEFT;
+                    elsif btn_l = '1' then
+                        current_state <= S_SCORE_RIGHT;
+                    end if;
+
+                when S_WAIT_LEFT =>
+                    if btn_l = '1' then
+                        current_state <= S_MOVING_RIGHT;
+                    elsif hit_cnt >= hit_max_val - 1 then
+                        current_state <= S_SCORE_RIGHT;
+                    end if;
+
+                when S_SCORE_LEFT =>
+                    if score_time_cnt >= SCORE_TIME_MAX - 1 then
+                        if score_l = "1000" then
+                            current_state <= S_GAME_OVER;
+                        else
+                            current_state <= S_LEFT_WIN;
+                        end if;
+                    end if;
+
+                when S_SCORE_RIGHT =>
+                    if score_time_cnt >= SCORE_TIME_MAX - 1 then
+                        if score_r = "1000" then
+                            current_state <= S_GAME_OVER;
+                        else
+                            current_state <= S_RIGHT_WIN;
+                        end if;
+                    end if;
+
+                when S_LEFT_WIN =>
+                    if btn_l = '1' then
+                        current_state <= S_MOVING_RIGHT;
+                    end if;
+
+                when S_RIGHT_WIN =>
+                    if btn_r = '1' then
+                        current_state <= S_MOVING_LEFT;
+                    end if;
+
+                when S_GAME_OVER =>
+                    null;
+            end case;
+        end if;
+    end process;
+
+    --------------------------------------------------
+    -- 5. 球的 LED 移動控制
+    --------------------------------------------------
+    p_ball_move: process(clk, rst)
+    begin
+        if rst = '1' then
+            ball_pos <= "10000000";
+        elsif rising_edge(clk) then
+            case current_state is
+                when S_IDLE =>
+                    if btn_r = '1' and btn_l = '0' then
+                        ball_pos <= "00000001";
+                    else
+                        ball_pos <= "10000000";
+                    end if;
+
+                when S_SCORE_LEFT | S_LEFT_WIN | S_WAIT_LEFT =>
+                    ball_pos <= "10000000";
+
+                when S_SCORE_RIGHT | S_RIGHT_WIN | S_WAIT_RIGHT =>
+                    ball_pos <= "00000001";
+
+                when S_MOVING_RIGHT =>
+                    if move_tick = '1' and ball_pos /= "00000001" then
+                        ball_pos <= '0' & ball_pos(7 downto 1);
+                    end if;
+
+                when S_MOVING_LEFT =>
+                    if move_tick = '1' and ball_pos /= "10000000" then
+                        ball_pos <= ball_pos(6 downto 0) & '0';
+                    end if;
+
+                when S_GAME_OVER =>
+                    null;
+            end case;
+        end if;
+    end process;
+
+    --------------------------------------------------
+    -- 6. 分數計算
+    --------------------------------------------------
+    p_score: process(clk, rst)
+    begin
+        if rst = '1' then
+            score_l <= "0000";
+            score_r <= "0000";
+            scored_flag <= '0';
+        elsif rising_edge(clk) then
+            if current_state = S_SCORE_LEFT then
+                if scored_flag = '0' then
+                    if score_l < "1000" then
+                        score_l <= score_l + 1;
+                    end if;
+                    scored_flag <= '1';
+                end if;
+            elsif current_state = S_SCORE_RIGHT then
+                if scored_flag = '0' then
+                    if score_r < "1000" then
+                        score_r <= score_r + 1;
+                    end if;
+                    scored_flag <= '1';
+                end if;
+            else
+                scored_flag <= '0';
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------
+    -- 7. 左方分數轉換成LED圖案
+    --------------------------------------------------
+    p_score_left: process(score_l)
+    begin
+        case score_l is
+            when "0000" => score_pattern_l <= "00000000";
+            when "0001" => score_pattern_l <= "10000000";
+            when "0010" => score_pattern_l <= "11000000";
+            when "0011" => score_pattern_l <= "11100000";
+            when "0100" => score_pattern_l <= "11110000";
+            when "0101" => score_pattern_l <= "11111000";
+            when "0110" => score_pattern_l <= "11111100";
+            when "0111" => score_pattern_l <= "11111110";
+            when "1000" => score_pattern_l <= "11111111";
+            when others => score_pattern_l <= "00000000";
+        end case;
+    end process;
+
+    --------------------------------------------------
+    -- 8. 右方分數轉換成LED圖案
+    --------------------------------------------------
+    p_score_right: process(score_r)
+    begin
+        case score_r is
+            when "0000" => score_pattern_r <= "00000000";
+            when "0001" => score_pattern_r <= "00000001";
+            when "0010" => score_pattern_r <= "00000011";
+            when "0011" => score_pattern_r <= "00000111";
+            when "0100" => score_pattern_r <= "00001111";
+            when "0101" => score_pattern_r <= "00011111";
+            when "0110" => score_pattern_r <= "00111111";
+            when "0111" => score_pattern_r <= "01111111";
+            when "1000" => score_pattern_r <= "11111111";
+            when others => score_pattern_r <= "00000000";
+        end case;
+    end process;
+
+    --------------------------------------------------
+    -- 9. LED輸出選擇
+    --------------------------------------------------
+    p_led_output: process(current_state, ball_pos, score_pattern_l, score_pattern_r, blink_on)
+    begin
+        case current_state is
+            when S_SCORE_LEFT =>
+                if blink_on = '1' then
+                    led_ball <= score_pattern_l;
+                else
+                    led_ball <= "00000000";
+                end if;
+
+            when S_SCORE_RIGHT =>
+                if blink_on = '1' then
+                    led_ball <= score_pattern_r;
+                else
+                    led_ball <= "00000000";
+                end if;
+
+            when S_GAME_OVER =>
+                led_ball <= "11111111";
+
+            when others =>
+                led_ball <= ball_pos;
+        end case;
+    end process;
+
+end Behavioral;
