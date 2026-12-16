@@ -38,44 +38,73 @@
 
 ```mermaid
 stateDiagram-v2
-    direction TB
+    direction LR
+
     [*] --> S_IDLE : rst = '1'
 
-    state "初始待機 (S_IDLE)" as S_IDLE
+    state "初始待機" as S_IDLE
+    state "球往右飛\n(進攻右方)" as Right_Attack {
+        state "向右移動" as S_MOVING_RIGHT
+        state "等待右方擊球" as S_WAIT_RIGHT
 
-    state "球往右飛（進攻右方）" as Right_Attack {
-        S_MOVING_RIGHT --> S_WAIT_RIGHT : move_tick='1' 且達 LED0
+        S_MOVING_RIGHT --> S_WAIT_RIGHT : 球抵達 LED0
         S_MOVING_RIGHT --> S_SCORE_LEFT : 提早按 btn_r
         S_WAIT_RIGHT --> S_SCORE_LEFT : 逾時未擊球
     }
 
-    state "球往左飛（進攻左方）" as Left_Attack {
-        S_MOVING_LEFT --> S_WAIT_LEFT : move_tick='1' 且達 LED7
+    state "球往左飛\n(進攻左方)" as Left_Attack {
+        state "向左移動" as S_MOVING_LEFT
+        state "等待左方擊球" as S_WAIT_LEFT
+
+        S_MOVING_LEFT --> S_WAIT_LEFT : 球抵達 LED7
         S_MOVING_LEFT --> S_SCORE_RIGHT : 提早按 btn_l
         S_WAIT_LEFT --> S_SCORE_RIGHT : 逾時未擊球
     }
 
-    state "得分結算與重新發球" as Score_Phase {
-        S_SCORE_LEFT --> S_LEFT_WIN : 2秒後 (score_l < 8)
-        S_SCORE_RIGHT --> S_RIGHT_WIN : 2秒後 (score_r < 8)
+    state "得分結算" as Score_Phase {
+        state "左方得分" as S_SCORE_LEFT
+        state "右方得分" as S_SCORE_RIGHT
+        state "左方重新發球" as S_LEFT_WIN
+        state "右方重新發球" as S_RIGHT_WIN
+
+        S_SCORE_LEFT --> S_LEFT_WIN : 2秒後且 score_l < 8
+        S_SCORE_RIGHT --> S_RIGHT_WIN : 2秒後且 score_r < 8
     }
 
-    %% 1. 初始發球（左右分流）
-    S_IDLE --> S_MOVING_RIGHT : btn_l = '1' (btn_r = '0')
-    S_IDLE --> S_MOVING_LEFT : btn_r = '1' (btn_l = '0')
+    state "遊戲結束" as S_GAME_OVER
 
-    %% 2. 雙方來回對打反彈
-    S_WAIT_RIGHT --> S_MOVING_LEFT : btn_r = '1' (成功回擊)
-    S_WAIT_LEFT --> S_MOVING_RIGHT : btn_l = '1' (成功回擊)
+    %% 初始發球
+    S_IDLE --> S_MOVING_RIGHT : btn_l = '1'
+    S_IDLE --> S_MOVING_LEFT : btn_r = '1'
 
-    %% 3. 贏家重新發球
+    %% 成功回擊
+    S_WAIT_RIGHT --> S_MOVING_LEFT : btn_r = '1'
+    S_WAIT_LEFT --> S_MOVING_RIGHT : btn_l = '1'
+
+    %% 重新發球
     S_LEFT_WIN --> S_MOVING_RIGHT : btn_l = '1'
     S_RIGHT_WIN --> S_MOVING_LEFT : btn_r = '1'
 
-    %% 4. 達到 8 分進入終局
-    S_SCORE_LEFT --> S_GAME_OVER : 2秒後 (score_l >= 8)
-    S_SCORE_RIGHT --> S_GAME_OVER : 2秒後 (score_r >= 8)
+    %% 達到8分，遊戲結束
+    S_SCORE_LEFT --> S_GAME_OVER : 2秒後且 score_l = 8
+    S_SCORE_RIGHT --> S_GAME_OVER : 2秒後且 score_r = 8
+
     S_GAME_OVER --> [*]
+
+    %% 狀態配色
+    classDef idle fill:#DCEBFF,stroke:#2874C8,color:#17365D,stroke-width:2px
+    classDef moving fill:#D9F2E6,stroke:#26945E,color:#145A32,stroke-width:2px
+    classDef waiting fill:#FFF1C9,stroke:#D69E20,color:#765400,stroke-width:2px
+    classDef scoring fill:#FADBD8,stroke:#CB4335,color:#78281F,stroke-width:2px
+    classDef serving fill:#E8DAEF,stroke:#884EA0,color:#512E5F,stroke-width:2px
+    classDef ending fill:#D5D8DC,stroke:#566573,color:#273746,stroke-width:2px
+
+    class S_IDLE idle
+    class S_MOVING_RIGHT,S_MOVING_LEFT moving
+    class S_WAIT_RIGHT,S_WAIT_LEFT waiting
+    class S_SCORE_LEFT,S_SCORE_RIGHT scoring
+    class S_LEFT_WIN,S_RIGHT_WIN serving
+    class S_GAME_OVER ending
 ```
 
 > **註**：任意狀態下只要按下 `rst = '1'` 皆會非同步重置回到 `S_IDLE`（為保持圖面簡潔，省略全域重置回頭線）。
