@@ -80,4 +80,5 @@ if rest = '0' then
 ---
 
 ## 4. 模擬
-<img width="1623" height="856" alt="image" src="https://github.com/user-attachments/assets/49bf1e60-6e45-4d92-a5ec-57a5cf92f86a" />
+<img width="1618" height="439" alt="image" src="https://github.com/user-attachments/assets/cb79cb9c-a061-48ae-a1dd-0f2baf484d4d" />
+
