@@ -2,7 +2,7 @@
 
 ## 1. 程式簡介
 
-本專案為基於 FPGA 開發板（系統時脈 $100\text{ MHz}$）的 **雙人互動式 VGA＋LED 同步乒乓球對戰系統（`hw4_vga_pingpong`）**。系統延續基礎版的「控制器與資料路徑解耦（Controller-Datapath Decoupling）」設計，將原本的 8 顆 LED 球桌同步擴充至 **$640 \times 480\text{ @ }60\text{ Hz}$ VGA 彩色螢幕** 呈現，讓玩家在對戰時能同時觀看板載 LED 指示燈與大螢幕上的動態球桌畫面。
+本專案為基於 FPGA 開發板（系統時脈 $100\text{ MHz}$）的 ** VGA＋LED 同步乒乓球對戰系統（`hw4_vga_pingpong`）**。系統延續基礎版的「控制器與資料路徑解耦（Controller-Datapath Decoupling）」設計，將原本的 8 顆 LED 球桌同步擴充至 **$640 \times 480\text{ @ }60\text{ Hz}$ VGA 彩色螢幕** 呈現，讓玩家在對戰時能同時觀看板載 LED 指示燈與大螢幕上的動態球桌畫面。
 
 ### 核心硬體規格與功能
 
