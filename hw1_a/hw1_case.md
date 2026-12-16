@@ -20,7 +20,7 @@
 
 ### 狀態圖 (State Diagram)
 
-```
+```mermaid
 stateDiagram-v2
     direction LR
     [*] --> COUNT_UP : "rest = 0 (系統重置)"
