@@ -1,0 +1,63 @@
+# 系統時脈 100MHz 
+set_property PACKAGE_PIN Y9 [get_ports clk]
+set_property IOSTANDARD LVCMOS33 [get_ports clk]
+
+# 系統重置 (BTNC)
+set_property PACKAGE_PIN P16 [get_ports rst]
+set_property IOSTANDARD LVCMOS33 [get_ports rst]
+
+# 左方與右方玩家按鍵 (BTNL 與 BTNR)
+set_property PACKAGE_PIN N15 [get_ports btn_l]
+set_property IOSTANDARD LVCMOS33 [get_ports btn_l]
+set_property PACKAGE_PIN R18 [get_ports btn_r]
+set_property IOSTANDARD LVCMOS33 [get_ports btn_r]
+
+# 8 顆 LED 顯示乒乓球位置 (LED0 ~ LED7)
+set_property PACKAGE_PIN T22 [get_ports {led_ball[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[0]}]
+set_property PACKAGE_PIN T21 [get_ports {led_ball[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[1]}]
+set_property PACKAGE_PIN U22 [get_ports {led_ball[2]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[2]}]
+set_property PACKAGE_PIN U21 [get_ports {led_ball[3]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[3]}]
+set_property PACKAGE_PIN V22 [get_ports {led_ball[4]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[4]}]
+set_property PACKAGE_PIN W22 [get_ports {led_ball[5]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[5]}]
+set_property PACKAGE_PIN U19 [get_ports {led_ball[6]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[6]}]
+set_property PACKAGE_PIN U14 [get_ports {led_ball[7]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {led_ball[7]}]
+
+# 切換分數顯示的指撥開關 (SW0)
+set_property PACKAGE_PIN F22 [get_ports sw0]
+set_property IOSTANDARD LVCMOS33 [get_ports sw0]
+
+# 七段顯示器段碼 A~G (Active-Low)
+set_property PACKAGE_PIN U10 [get_ports {seg[6]}] 
+set_property IOSTANDARD LVCMOS33 [get_ports {seg[6]}]
+set_property PACKAGE_PIN U9 [get_ports {seg[5]}] 
+set_property IOSTANDARD LVCMOS33 [get_ports {seg[5]}]
+set_property PACKAGE_PIN AA12 [get_ports {seg[4]}] 
+set_property IOSTANDARD LVCMOS33 [get_ports {seg[4]}]
+set_property PACKAGE_PIN W12 [get_ports {seg[3]}] 
+set_property IOSTANDARD LVCMOS33 [get_ports {seg[3]}]
+set_property PACKAGE_PIN V12 [get_ports {seg[2]}] 
+set_property IOSTANDARD LVCMOS33 [get_ports {seg[2]}]
+set_property PACKAGE_PIN U11 [get_ports {seg[1]}] 
+set_property IOSTANDARD LVCMOS33 [get_ports {seg[1]}]
+set_property PACKAGE_PIN U12 [get_ports {seg[0]}] 
+set_property IOSTANDARD LVCMOS33 [get_ports {seg[0]}]
+
+# 球速控制開關 (SW0, SW1)
+set_property PACKAGE_PIN F22 [get_ports {sw_speed[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {sw_speed[0]}]
+set_property PACKAGE_PIN G22 [get_ports {sw_speed[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {sw_speed[1]}]
+
+# 回擊時間控制開關 (SW2, SW3)
+set_property PACKAGE_PIN H22 [get_ports {sw_hit[0]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {sw_hit[0]}]
+set_property PACKAGE_PIN F21 [get_ports {sw_hit[1]}]
+set_property IOSTANDARD LVCMOS33 [get_ports {sw_hit[1]}]
