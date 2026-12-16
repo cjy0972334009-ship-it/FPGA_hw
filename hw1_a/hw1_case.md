@@ -89,3 +89,7 @@ stateDiagram-v2
   * **`when COUNT_DOWN =>`**：檢查 `cnt2_reg > "00010001"`，成立則 `- 1`，否則重載初值 `"11111101"`。
 
   * **`when others =>`**：提供完整的異常狀態復原機制，確保電路在雜訊干擾下仍具備自我恢復能力。
+
+## 4. 模擬
+
+<img width="1906" height="280" alt="image" src="https://github.com/user-attachments/assets/326d7a50-7ddc-4dd6-9698-65fe97f32998" />
