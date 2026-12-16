@@ -47,7 +47,7 @@ stateDiagram-v2
 
 ---
 
-## 3. 程式介紹 (詳細)
+## 3. 程式介紹 
 
 本程式將所有循序邏輯集中於單一 `process(clk, rest)` 區塊中，透過巢狀 `if-else` 結構進行控制。
 
@@ -76,3 +76,8 @@ if rest = '0' then
 #### (3) `else` 分支（下數控制邏輯）
 * 當 `turn = '1'` 時進入此分支。
 * 判斷 `connter2_t > "00010001"`（17）是否成立：若大於 17 則持續 `- 1`；若已達 17，則重新載入初始值 `"11111101"`（253），並將 `turn <= '0'` 交還控制權，完成一次完整的雙向輪流循環。
+
+---
+
+## 4. 模擬
+<img width="1623" height="856" alt="image" src="https://github.com/user-attachments/assets/49bf1e60-6e45-4d92-a5ec-57a5cf92f86a" />
