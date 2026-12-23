@@ -47,7 +47,7 @@ stateDiagram-v2
 
 ---
 
-## 3. 程式介紹 (詳細)
+## 3. 程式介紹
 
 HW2 內部由「組合邏輯參數查表區」與「循序邏輯時序控制區」兩大部分構成。
 
@@ -78,3 +78,8 @@ HW2 內部由「組合邏輯參數查表區」與「循序邏輯時序控制區�
 #### (5) 亮度邊界運算單元 (`Upper_bound1` & `Upper_bound2`)
 * **`Upper_bound1`**：每當 `PWMcnt = GLAZE` 成立時，依據目前狀態（`DKing` 或 `BRing`）對 `upbnd1` 進行加減 `step_size` 的運算，並包含防溢位保護（避免減至負數或超過 `MAX_BOUND`）。
 * **`Upper_bound2`**：同步計算 `upbnd2 <= "11111111" - upbnd1`，確保高電位與低電位時間互補。
+
+---
+
+## 4. Demo 影片
+https://youtu.be/9urYfelZXx4
