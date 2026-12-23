@@ -120,3 +120,6 @@ $$100\,\text{MHz} \times 20\,\text{s} = 2{,}000{,}000{,}000$$
 | 圖形判斷 | 判斷目前像素是否在圓形、三角形或正方形內 |
 | 顏色計時器 | 每 20 秒切換一次 `color_state` |
 | RGB 輸出 | 依 `video_on`、`is_shape` 和 `color_state` 決定顏色 |
+
+## 5. Demo 影片
+https://youtu.be/jVxc7CxlQR8
