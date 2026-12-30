@@ -1,1 +1,643 @@
+library IEEE;
+use IEEE.STD_LOGIC_1164.ALL;
+use IEEE.STD_LOGIC_UNSIGNED.ALL;
+use IEEE.NUMERIC_STD.ALL;
 
+-- =====================================================================
+-- HW5 雙板連線 LED 乒乓球 v4 (上拉開汲版, 基於 v3)
+-- 修正: 球速同步 / 打擊時間同步 / 重置同步
+-- 新增: 早按犯規 - 球還在往球拍飛 (尚未到 LED0) 就按鍵,
+--       視同漏接, 送出漏接 Frame, 對方得分; 球已到 LED0 時按鍵算有效擊球
+--
+-- 跨板 Frame 改為 8-bit (LSB 先送, 1ms/bit):
+--   bit0     Start = '0'  (idle='1', 開汲拉低開始, 同 UART)
+--   bit2:1   Type  : "00"=傳球 "01"=漏接/比賽結束 "10"=重置同步 "11"=速度同步
+--   bit4:3   Rally : 本回合球速 (兩邊半場共用同一個值)
+--   bit6:5   SW    : 傳送方目前的開關檔位 (讓對方算下一回合 max)
+--   bit7     Stop  = '1'  (放開線路, 由上拉電阻拉回 idle)
+-- 輸出只拉低或放開 (open-drain), 永不主動推高, 兩邊同時傳送不會打架。
+-- 使用 JA2 Pin 3 (Y5), 板上已有 2.2K 上拉到 3.3V。
+-- 兩塊板必須燒同一份 v4, 不能與舊版混用。
+-- =====================================================================
+
+entity hw5_pingpong_top is
+    Port (
+        clk      : in    STD_LOGIC;                    -- 100MHz 系統時脈 (Y9)
+        rst      : in    STD_LOGIC;                    -- 高電位重置 BTNC (P16)
+        btn_act  : in    STD_LOGIC;                    -- 發球 / 擊球按鍵 BTNL (N15)
+        sw_speed : in    STD_LOGIC_VECTOR(1 downto 0); -- 球速檔位 SW1, SW0 (G22, F22)
+        led_ball : out   STD_LOGIC_VECTOR(7 downto 0); -- 8顆 LED 球桌與分數進度條
+        io_data  : inout STD_LOGIC                     -- 跨板單線開汲傳輸 JA2 Pin 3 (Y5, 板上2.2K上拉)
+    );
+end hw5_pingpong_top;
+
+architecture Behavioral of hw5_pingpong_top is
+
+    --------------------------------------------------------------------
+    -- 0. 重置同步器訊號 (非同步按下、同步放開, 避免 recovery/removal 問題)
+    --------------------------------------------------------------------
+    signal rst_meta : STD_LOGIC := '1';
+    signal rst_i    : STD_LOGIC := '1';
+
+    --------------------------------------------------------------------
+    -- 1. 遊戲主狀態機
+    --------------------------------------------------------------------
+    type game_state_type is (
+        S_IDLE, S_TO_NET, S_TX_PASS, S_WAIT_REMOTE, S_FROM_NET,
+        S_WAIT_HIT, S_TX_MISS, S_LOSE_WAIT, S_SCORE_SHOW,
+        S_WIN_SERVE, S_TX_GAMEOVER, S_GAME_OVER
+    );
+    signal state      : game_state_type := S_IDLE;
+    signal prev_state : game_state_type := S_IDLE;
+
+    --------------------------------------------------------------------
+    -- 2. 8-bit 序列收發器 (BIT_MAX = 1ms @ 100MHz)
+    --------------------------------------------------------------------
+    constant BIT_MAX  : integer := 100000;
+    constant HALF_BIT : integer := BIT_MAX / 2;
+
+    type tr_state_type is (TR_LISTEN, TR_TX, TR_RX);
+    signal tr_state : tr_state_type := TR_LISTEN;
+
+    signal tx_start : STD_LOGIC := '0';
+    signal tx_type  : STD_LOGIC_VECTOR(1 downto 0) := "00";
+    signal tx_rally : STD_LOGIC_VECTOR(1 downto 0) := "00";
+    signal tx_sw    : STD_LOGIC_VECTOR(1 downto 0) := "00";
+    signal tx_en    : STD_LOGIC := '0';
+    signal tx_bit   : STD_LOGIC := '0';
+    signal tx_shift : STD_LOGIC_VECTOR(7 downto 0) := (others => '0');
+
+    signal rx_sync1 : STD_LOGIC := '0';
+    signal rx_sync2 : STD_LOGIC := '0';
+    signal rx_shift : STD_LOGIC_VECTOR(7 downto 0) := (others => '0');
+    signal rx_valid : STD_LOGIC := '0';
+    signal rx_type  : STD_LOGIC_VECTOR(1 downto 0) := "00";
+    signal rx_rally : STD_LOGIC_VECTOR(1 downto 0) := "00";
+    signal rx_sw    : STD_LOGIC_VECTOR(1 downto 0) := "00";
+
+    signal bit_cnt : integer range 0 to BIT_MAX := 0;
+    signal bit_idx : integer range 0 to 7 := 0;
+
+    --------------------------------------------------------------------
+    -- 3. 按鍵 / 開關同步與去彈跳
+    --------------------------------------------------------------------
+    signal btn_s1, btn_s2, btn_stable : STD_LOGIC := '0';
+    signal btn_db_cnt : integer range 0 to 499999 := 0; -- 5ms
+    signal btn_pulse  : STD_LOGIC := '0';
+
+    signal sw_s1, sw_s2 : STD_LOGIC_VECTOR(1 downto 0) := "00";
+    signal sw_stable    : STD_LOGIC_VECTOR(1 downto 0) := "00";
+    signal sw_db_cnt    : integer range 0 to 499999 := 0; -- 5ms
+    signal sw_changed   : STD_LOGIC := '0';
+
+    --------------------------------------------------------------------
+    -- 4. 球速同步核心
+    --    remote_sw  : 對方開關檔位 (每個 Frame 都會更新)
+    --    eff_speed  : max(本地開關, 對方開關), 只在發球/擊球瞬間取樣
+    --    rally_speed: 本回合鎖定的球速, 飛行與打擊窗期間不變,
+    --                 並透過 Frame 傳給對方, 兩邊半場同速
+    --------------------------------------------------------------------
+    signal ball_pos    : STD_LOGIC_VECTOR(7 downto 0) := "00000001";
+    signal remote_sw   : STD_LOGIC_VECTOR(1 downto 0) := "00";
+    signal eff_speed   : STD_LOGIC_VECTOR(1 downto 0) := "00";
+    signal rally_speed : STD_LOGIC_VECTOR(1 downto 0) := "00";
+
+    signal tick_limit : integer range 0 to 25000000 := 25000000;
+    signal tick_cnt   : integer range 0 to 25000000 := 0;
+    signal move_tick  : STD_LOGIC := '0';
+
+    signal hit_limit : integer range 0 to 70000000 := 50000000;
+    signal hit_cnt   : integer range 0 to 70000000 := 0;
+
+    signal wait_cnt : integer range 0 to 400000000 := 0; -- 等待逾時 4 秒
+
+    constant SCORE_TIME_MAX : integer := 200000000; -- 2 秒
+    constant BLINK_MAX      : integer := 25000000;  -- 0.25 秒
+    signal score_time_cnt : integer range 0 to SCORE_TIME_MAX := 0;
+    signal blink_cnt      : integer range 0 to BLINK_MAX := 0;
+    signal blink_on       : STD_LOGIC := '1';
+
+    signal my_score      : STD_LOGIC_VECTOR(3 downto 0) := "0000";
+    signal scored_flag   : STD_LOGIC := '0';
+    signal score_pattern : STD_LOGIC_VECTOR(7 downto 0) := (others => '0');
+    signal score_clear   : STD_LOGIC := '0';
+
+    --------------------------------------------------------------------
+    -- 5. 重置 / 速度同步傳送管理
+    --    重置後送 3 次重置同步 Frame (間隔 0.2 秒), 期間暫不發球
+    --------------------------------------------------------------------
+    signal sync_left     : integer range 0 to 3 := 0;
+    signal sync_delay    : integer range 0 to 30000000 := 0;
+    signal sync_period   : integer range 0 to 30000000 := 20000000;
+    signal free_cnt      : STD_LOGIC_VECTOR(23 downto 0) := (others => '0');
+    signal speed_pending : STD_LOGIC := '0';
+
+begin
+
+    --------------------------------------------------------------------
+    -- A. 重置同步器: 非同步 assert, 同步 deassert
+    --------------------------------------------------------------------
+    -- 自由計數器 (不重置): 讓兩塊板的同步 Frame 間隔自然錯開, 避免同時傳送打架
+    process(clk)
+    begin
+        if rising_edge(clk) then
+            free_cnt <= free_cnt + 1;
+        end if;
+    end process;
+
+    p_rst_sync: process(clk, rst)
+    begin
+        if rst = '1' then
+            rst_meta <= '1';
+            rst_i    <= '1';
+        elsif rising_edge(clk) then
+            rst_meta <= '0';
+            rst_i    <= rst_meta;
+        end if;
+    end process;
+
+    --------------------------------------------------------------------
+    -- B. 三態 IO、接收同步、按鍵/開關去彈跳
+    --------------------------------------------------------------------
+    -- 開汲輸出: 只拉低或放開, 高電位由上拉電阻提供
+    io_data <= '0' when (tx_en = '1' and tx_bit = '0') else 'Z';
+
+    p_sync: process(clk, rst_i)
+    begin
+        if rst_i = '1' then
+            rx_sync1 <= '1'; rx_sync2 <= '1';
+            btn_s1 <= '0'; btn_s2 <= '0'; btn_stable <= '0';
+            btn_db_cnt <= 0; btn_pulse <= '0';
+            sw_s1 <= "00"; sw_s2 <= "00"; sw_stable <= "00";
+            sw_db_cnt <= 0; sw_changed <= '0';
+        elsif rising_edge(clk) then
+            if tx_en = '0' then
+                rx_sync1 <= io_data;
+                rx_sync2 <= rx_sync1;
+            else
+                rx_sync1 <= '1';  -- 自己傳送期間視為 idle, 避免放開瞬間誤觸發
+                rx_sync2 <= '1';
+            end if;
+
+            -- 按鍵去彈跳 5ms
+            btn_s1 <= btn_act;
+            btn_s2 <= btn_s1;
+            btn_pulse <= '0';
+            if btn_s2 = btn_stable then
+                btn_db_cnt <= 0;
+            elsif btn_db_cnt >= 499999 then
+                btn_stable <= btn_s2;
+                btn_db_cnt <= 0;
+                if btn_s2 = '1' then
+                    btn_pulse <= '1';
+                end if;
+            else
+                btn_db_cnt <= btn_db_cnt + 1;
+            end if;
+
+            -- 開關去彈跳 5ms, 檔位真的改變才通知 FSM 同步給對方
+            sw_s1 <= sw_speed;
+            sw_s2 <= sw_s1;
+            sw_changed <= '0';
+            if sw_s2 = sw_stable then
+                sw_db_cnt <= 0;
+            elsif sw_db_cnt >= 499999 then
+                sw_stable  <= sw_s2;
+                sw_db_cnt  <= 0;
+                sw_changed <= '1';
+            else
+                sw_db_cnt <= sw_db_cnt + 1;
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------------------------
+    -- C. 8-bit 收發器
+    --------------------------------------------------------------------
+    p_transceiver: process(clk, rst_i)
+    begin
+        if rst_i = '1' then
+            tr_state <= TR_LISTEN;
+            tx_en <= '0'; tx_bit <= '1';
+            tx_shift <= (others => '0');
+            rx_shift <= (others => '0');
+            rx_valid <= '0'; rx_type <= "00";
+            rx_rally <= "00"; rx_sw <= "00";
+            bit_cnt <= 0; bit_idx <= 0;
+        elsif rising_edge(clk) then
+            rx_valid <= '0';
+            case tr_state is
+                when TR_LISTEN =>
+                    tx_en <= '0'; tx_bit <= '1';
+                    bit_cnt <= 0; bit_idx <= 0;
+                    if tx_start = '1' then
+                        tx_shift <= '1' & tx_sw & tx_rally & tx_type & '0';
+                        tx_en    <= '1';
+                        tx_bit   <= '0';  -- Start bit 拉低
+                        tr_state <= TR_TX;
+                    elsif rx_sync2 = '0' then  -- 線路被拉低 = Start bit
+                        tr_state <= TR_RX;
+                    end if;
+
+                when TR_TX =>
+                    tx_en  <= '1';
+                    tx_bit <= tx_shift(bit_idx);
+                    if bit_cnt >= BIT_MAX - 1 then
+                        bit_cnt <= 0;
+                        if bit_idx = 7 then
+                            tx_en <= '0'; tx_bit <= '1';
+                            tr_state <= TR_LISTEN;
+                        else
+                            bit_idx <= bit_idx + 1;
+                        end if;
+                    else
+                        bit_cnt <= bit_cnt + 1;
+                    end if;
+
+                when TR_RX =>
+                    tx_en <= '0';
+                    if bit_cnt = HALF_BIT then
+                        rx_shift(bit_idx) <= rx_sync2;
+                    end if;
+                    if bit_cnt >= BIT_MAX - 1 then
+                        bit_cnt <= 0;
+                        if bit_idx = 7 then
+                            if rx_shift(0) = '0' and rx_shift(7) = '1' then
+                                rx_type  <= rx_shift(2 downto 1);
+                                rx_rally <= rx_shift(4 downto 3);
+                                rx_sw    <= rx_shift(6 downto 5);
+                                rx_valid <= '1';
+                            end if;
+                            tr_state <= TR_LISTEN;
+                        else
+                            bit_idx <= bit_idx + 1;
+                        end if;
+                    else
+                        bit_cnt <= bit_cnt + 1;
+                    end if;
+            end case;
+        end if;
+    end process;
+
+    --------------------------------------------------------------------
+    -- D. 球速仲裁與時基
+    --    eff_speed 只供發球/擊球瞬間鎖定 rally_speed 用
+    --    tick / hit 上限只看鎖定的 rally_speed, 飛行途中切開關不影響本球
+    --------------------------------------------------------------------
+    process(sw_stable, remote_sw)
+    begin
+        if sw_stable >= remote_sw then
+            eff_speed <= sw_stable;
+        else
+            eff_speed <= remote_sw;
+        end if;
+    end process;
+
+    process(rally_speed)
+    begin
+        case rally_speed is
+            when "00" =>
+                tick_limit <= 25000000; -- 0.25s / 格
+                hit_limit  <= 40000000; -- 0.40s 打擊時間
+            when "01" =>
+                tick_limit <= 18000000; -- 0.18s / 格
+                hit_limit  <= 50000000; -- 0.50s
+            when "10" =>
+                tick_limit <= 12500000; -- 0.125s / 格
+                hit_limit  <= 60000000; -- 0.60s
+            when others =>
+                tick_limit <= 8000000;  -- 0.08s / 格
+                hit_limit  <= 70000000; -- 0.70s
+        end case;
+    end process;
+
+    p_timers: process(clk, rst_i)
+    begin
+        if rst_i = '1' then
+            tick_cnt <= 0; move_tick <= '0';
+            hit_cnt <= 0; wait_cnt <= 0;
+            score_time_cnt <= 0; blink_cnt <= 0; blink_on <= '1';
+        elsif rising_edge(clk) then
+            if state = S_TO_NET or state = S_FROM_NET then
+                if tick_cnt >= tick_limit - 1 then
+                    tick_cnt <= 0; move_tick <= '1';
+                else
+                    tick_cnt <= tick_cnt + 1; move_tick <= '0';
+                end if;
+            else
+                tick_cnt <= 0; move_tick <= '0';
+            end if;
+
+            if state = S_WAIT_HIT then
+                if hit_cnt < hit_limit then
+                    hit_cnt <= hit_cnt + 1;
+                end if;
+            else
+                hit_cnt <= 0;
+            end if;
+
+            if state = S_SCORE_SHOW then
+                if score_time_cnt < SCORE_TIME_MAX then
+                    score_time_cnt <= score_time_cnt + 1;
+                end if;
+                if blink_cnt >= BLINK_MAX - 1 then
+                    blink_cnt <= 0; blink_on <= not blink_on;
+                else
+                    blink_cnt <= blink_cnt + 1;
+                end if;
+            else
+                score_time_cnt <= 0; blink_cnt <= 0; blink_on <= '1';
+            end if;
+
+            if state = S_WAIT_REMOTE then
+                if wait_cnt < 400000000 then
+                    wait_cnt <= wait_cnt + 1;
+                end if;
+            else
+                wait_cnt <= 0;
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------------------------
+    -- E. 遊戲主狀態機
+    --------------------------------------------------------------------
+    p_fsm: process(clk, rst_i)
+    begin
+        if rst_i = '1' then
+            state <= S_IDLE;
+            tx_start <= '0'; tx_type <= "00";
+            tx_rally <= "00"; tx_sw <= "00";
+            remote_sw <= "00"; rally_speed <= "00";
+            sync_left <= 3;          -- 重置後要送 3 次同步 Frame
+            sync_delay <= 0;
+            sync_period <= 10000000 + to_integer(unsigned(free_cnt)); -- 0.10~0.27 秒隨機間隔
+            speed_pending <= '0';
+            score_clear <= '0';
+        elsif rising_edge(clk) then
+            tx_start    <= '0';
+            score_clear <= '0';
+
+            -- 每個有效 Frame 都更新對方開關檔位
+            if rx_valid = '1' then
+                remote_sw <= rx_sw;
+            end if;
+
+            -- 本地開關改變: 待機類狀態時同步給對方
+            if sw_changed = '1' then
+                speed_pending <= '1';
+            end if;
+
+            -- 重置同步: 不論目前在哪個狀態, 一律回到待機並清分數
+            if rx_valid = '1' and rx_type = "10" then
+                state         <= S_IDLE;
+                score_clear   <= '1';
+                rally_speed   <= rx_rally;
+                sync_left     <= 0;
+                sync_delay    <= 0;
+                speed_pending <= '0';
+            else
+                case state is
+                    when S_IDLE =>
+                        if rx_valid = '1' and rx_type = "00" then
+                            rally_speed <= rx_rally; -- 用對方鎖定的本回合球速
+                            sync_left   <= 0;
+                            state       <= S_FROM_NET;
+                        elsif btn_pulse = '1' and sync_left = 0
+                              and rx_sync2 = '1' and tr_state = TR_LISTEN then
+                            rally_speed <= eff_speed; -- 發球瞬間鎖定
+                            state       <= S_TO_NET;
+                        elsif sync_left > 0 then
+                            if sync_delay >= sync_period - 1 then -- 隨機間隔送一次
+                                if rx_sync2 = '1' and tr_state = TR_LISTEN then
+                                    tx_type <= "10";
+                                    tx_rally <= eff_speed;
+                                    tx_sw <= sw_stable;
+                                    tx_start <= '1';
+                                    sync_left <= sync_left - 1;
+                                    sync_delay <= 0;
+                                    speed_pending <= '0';
+                                end if;
+                            else
+                                sync_delay <= sync_delay + 1;
+                            end if;
+                        elsif speed_pending = '1'
+                              and rx_sync2 = '1' and tr_state = TR_LISTEN then
+                            tx_type <= "11";
+                            tx_rally <= rally_speed;
+                            tx_sw <= sw_stable;
+                            tx_start <= '1';
+                            speed_pending <= '0';
+                        end if;
+
+                    when S_TO_NET =>
+                        if move_tick = '1' and ball_pos = "10000000" then
+                            tx_type <= "00";
+                            tx_rally <= rally_speed; -- 本回合球速傳給對方
+                            tx_sw <= sw_stable;
+                            tx_start <= '1';
+                            speed_pending <= '0';
+                            state <= S_TX_PASS;
+                        end if;
+
+                    when S_TX_PASS =>
+                        if tx_start = '0' and tr_state = TR_LISTEN then
+                            state <= S_WAIT_REMOTE;
+                        end if;
+
+                    when S_WAIT_REMOTE =>
+                        if rx_valid = '1' and rx_type = "00" then
+                            rally_speed <= rx_rally;
+                            state <= S_FROM_NET;
+                        elsif rx_valid = '1' and rx_type = "01" then
+                            state <= S_SCORE_SHOW;
+                        elsif wait_cnt >= 399999999 then
+                            -- 4 秒沒回應: 重送同一回合的傳球 Frame
+                            tx_type <= "00";
+                            tx_rally <= rally_speed;
+                            tx_sw <= sw_stable;
+                            tx_start <= '1';
+                            speed_pending <= '0';
+                            state <= S_TX_PASS;
+                        end if;
+
+                    when S_FROM_NET =>
+                        if btn_pulse = '1' and ball_pos = "00000001" then
+                            -- 球已到球拍端 LED0: 有效擊球 (不用等打擊窗開始)
+                            rally_speed <= eff_speed;
+                            state <= S_TO_NET;
+                        elsif btn_pulse = '1' then
+                            -- 早按犯規: 球還沒到就按鍵, 視同漏接, 對方得分
+                            tx_type <= "01";
+                            tx_rally <= rally_speed;
+                            tx_sw <= sw_stable;
+                            tx_start <= '1';
+                            speed_pending <= '0';
+                            state <= S_TX_MISS;
+                        elsif move_tick = '1' and ball_pos = "00000001" then
+                            state <= S_WAIT_HIT;
+                        end if;
+
+                    when S_WAIT_HIT =>
+                        if btn_pulse = '1' then
+                            rally_speed <= eff_speed; -- 擊球瞬間鎖定下一回合球速
+                            state <= S_TO_NET;
+                        elsif hit_cnt >= hit_limit then
+                            tx_type <= "01";
+                            tx_rally <= rally_speed;
+                            tx_sw <= sw_stable;
+                            tx_start <= '1';
+                            speed_pending <= '0';
+                            state <= S_TX_MISS;
+                        end if;
+
+                    when S_TX_MISS =>
+                        if tx_start = '0' and tr_state = TR_LISTEN then
+                            state <= S_LOSE_WAIT;
+                        end if;
+
+                    when S_LOSE_WAIT =>
+                        if rx_valid = '1' and rx_type = "00" then
+                            rally_speed <= rx_rally;
+                            state <= S_FROM_NET;
+                        elsif rx_valid = '1' and rx_type = "01" then
+                            state <= S_GAME_OVER; -- 對方通知比賽結束
+                        elsif speed_pending = '1'
+                              and rx_sync2 = '1' and tr_state = TR_LISTEN then
+                            tx_type <= "11";
+                            tx_rally <= rally_speed;
+                            tx_sw <= sw_stable;
+                            tx_start <= '1';
+                            speed_pending <= '0';
+                        end if;
+
+                    when S_SCORE_SHOW =>
+                        if score_time_cnt >= SCORE_TIME_MAX then
+                            if my_score >= "1000" then
+                                tx_type <= "01";
+                                tx_rally <= rally_speed;
+                                tx_sw <= sw_stable;
+                                tx_start <= '1';
+                                speed_pending <= '0';
+                                state <= S_TX_GAMEOVER;
+                            else
+                                state <= S_WIN_SERVE;
+                            end if;
+                        end if;
+
+                    when S_WIN_SERVE =>
+                        if btn_pulse = '1'
+                           and rx_sync2 = '1' and tr_state = TR_LISTEN then
+                            rally_speed <= eff_speed;
+                            state <= S_TO_NET;
+                        elsif speed_pending = '1'
+                              and rx_sync2 = '1' and tr_state = TR_LISTEN then
+                            tx_type <= "11";
+                            tx_rally <= rally_speed;
+                            tx_sw <= sw_stable;
+                            tx_start <= '1';
+                            speed_pending <= '0';
+                        end if;
+
+                    when S_TX_GAMEOVER =>
+                        if tx_start = '0' and tr_state = TR_LISTEN then
+                            state <= S_GAME_OVER;
+                        end if;
+
+                    when S_GAME_OVER =>
+                        null;
+                end case;
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------------------------
+    -- F. 球位移
+    --------------------------------------------------------------------
+    p_ball_move: process(clk, rst_i)
+    begin
+        if rst_i = '1' then
+            ball_pos <= "00000001";
+            prev_state <= S_IDLE;
+        elsif rising_edge(clk) then
+            prev_state <= state;
+            if state = S_FROM_NET and prev_state /= S_FROM_NET then
+                ball_pos <= "10000000"; -- 剛過網, 從球網側出現
+            else
+                case state is
+                    when S_IDLE | S_WIN_SERVE =>
+                        ball_pos <= "00000001";
+                    when S_WAIT_REMOTE | S_LOSE_WAIT =>
+                        ball_pos <= "00000000";
+                    when S_TO_NET =>
+                        if move_tick = '1' and ball_pos /= "10000000" then
+                            ball_pos <= ball_pos(6 downto 0) & '0';
+                        end if;
+                    when S_FROM_NET =>
+                        if ball_pos = "00000000" then
+                            ball_pos <= "10000000";
+                        elsif move_tick = '1' and ball_pos /= "00000001" then
+                            ball_pos <= '0' & ball_pos(7 downto 1);
+                        end if;
+                    when others =>
+                        null;
+                end case;
+            end if;
+        end if;
+    end process;
+
+    --------------------------------------------------------------------
+    -- G. 計分 (含重置同步清分)
+    --------------------------------------------------------------------
+    p_score: process(clk, rst_i)
+    begin
+        if rst_i = '1' then
+            my_score <= "0000";
+            scored_flag <= '0';
+        elsif rising_edge(clk) then
+            if score_clear = '1' then
+                my_score <= "0000";
+                scored_flag <= '0';
+            elsif state = S_SCORE_SHOW then
+                if scored_flag = '0' then
+                    my_score <= my_score + 1;
+                    scored_flag <= '1';
+                end if;
+            else
+                scored_flag <= '0';
+            end if;
+        end if;
+    end process;
+
+    process(my_score)
+    begin
+        case my_score is
+            when "0000" => score_pattern <= "00000000";
+            when "0001" => score_pattern <= "00000001";
+            when "0010" => score_pattern <= "00000011";
+            when "0011" => score_pattern <= "00000111";
+            when "0100" => score_pattern <= "00001111";
+            when "0101" => score_pattern <= "00011111";
+            when "0110" => score_pattern <= "00111111";
+            when "0111" => score_pattern <= "01111111";
+            when others => score_pattern <= "11111111";
+        end case;
+    end process;
+
+    process(state, ball_pos, score_pattern, blink_on)
+    begin
+        case state is
+            when S_SCORE_SHOW =>
+                if blink_on = '1' then
+                    led_ball <= score_pattern;
+                else
+                    led_ball <= "00000000";
+                end if;
+            when S_GAME_OVER =>
+                led_ball <= "11111111";
+            when others =>
+                led_ball <= ball_pos;
+        end case;
+    end process;
+
+end Behavioral;
